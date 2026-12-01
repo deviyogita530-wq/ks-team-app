@@ -1,0 +1,27 @@
+kind = "mobile"
+previewPath = "/"
+title = "KS Team"
+version = "1.0.0"
+id = "artifacts/ks-team"
+router = "expo-domain"
+
+[[integratedSkills]]
+name = "expo"
+version = "1.0.0"
+
+[[services]]
+ensurePreviewReachable = "/status"
+name = "expo"
+paths = [ "/" ]
+localPort = 24408
+
+[services.development]
+run = "pnpm --filter @workspace/ks-team run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/ks-team", "run", "build" ]
+run = [ "pnpm", "--filter", "@workspace/ks-team", "run", "serve" ]
+
+[services.env]
+PORT = "24408"
+BASE_PATH = "/"
