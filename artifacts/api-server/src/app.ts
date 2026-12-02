@@ -30,21 +30,70 @@ app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
 
-const callRooms = new Map<string, { offer?: any; answer?: any; callerIce: any[]; calleeIce: any[]; updated: number }>();
+const callRooms = new Map<string, { offer?: any; answer?: any; callerIce: any[]; calleeIce: any[]; status?: string; updated: number }>();
+type CallInvite = { id: string; roomId: string; callerId: string; callerName: string; callerAvatar: string; calleeId: string; type: "audio" | "video"; status: "ringing" | "accepted" | "declined"; createdAt: number };
+const activeInvites = new Map<string, CallInvite>();
+
+type NotifEvent = { id: string; title: string; body: string; targetUserId?: string | null; senderId?: string | null; createdAt: number };
+const recentNotifications: NotifEvent[] = [];
+
+function pushNotif(ev: Omit<NotifEvent, "id" | "createdAt">) {
+  recentNotifications.push({ ...ev, id: String(Date.now()) + Math.random().toString(36).slice(2, 6), createdAt: Date.now() });
+  if (recentNotifications.length > 80) recentNotifications.shift();
+}
+
+app.post("/api/call-invite", (req, res) => {
+  const { roomId, callerId, callerName, callerAvatar, calleeId, type } = req.body || {};
+  if (!roomId || !calleeId) return res.status(400).json({ error: "roomId and calleeId required" });
+  const inv: CallInvite = {
+    id: String(Date.now()),
+    roomId: String(roomId),
+    callerId: String(callerId || ""),
+    callerName: String(callerName || "KS Team User"),
+    callerAvatar: String(callerAvatar || ""),
+    calleeId: String(calleeId),
+    type: type === "video" ? "video" : "audio",
+    status: "ringing",
+    createdAt: Date.now(),
+  };
+  activeInvites.set(String(calleeId), inv);
+  pushNotif({
+    title: inv.callerName,
+    body: inv.type === "video" ? "Incoming video call · Tap to answer" : "Incoming audio call · Tap to answer",
+    targetUserId: inv.calleeId,
+    senderId: inv.callerId,
+  });
+  res.json({ ok: true, invite: inv });
+});
+
+app.post("/api/call-invite/respond", (req, res) => {
+  const { calleeId, roomId, status } = req.body || {};
+  const inv = activeInvites.get(String(calleeId || ""));
+  if (inv && (!roomId || inv.roomId === roomId)) {
+    inv.status = status === "accepted" ? "accepted" : "declined";
+    if (inv.status === "declined") {
+      const r = callRooms.get(inv.roomId);
+      if (r) r.status = "declined";
+      activeInvites.delete(String(calleeId));
+    }
+  }
+  res.json({ ok: true });
+});
 
 app.post("/api/call-room/:roomId", (req, res) => {
   const { roomId } = req.params;
   const { action, payload } = req.body || {};
   let room = callRooms.get(roomId);
   if (!room || action === "reset") {
-    room = { callerIce: [], calleeIce: [], updated: Date.now() };
+    room = { callerIce: [], calleeIce: [], status: "ringing", updated: Date.now() };
     callRooms.set(roomId, room);
   }
   room.updated = Date.now();
   if (action === "offer") room.offer = payload;
-  if (action === "answer") room.answer = payload;
+  if (action === "answer") { room.answer = payload; room.status = "connected"; }
   if (action === "callerIce" && payload) room.callerIce.push(payload);
   if (action === "calleeIce" && payload) room.calleeIce.push(payload);
+  if (action === "decline") room.status = "declined";
   res.json(room);
 });
 
@@ -55,77 +104,96 @@ app.get("/api/call-room/:roomId", (req, res) => {
 app.get("/call-room", (req, res) => {
   const room = String(req.query.room || "room").replace(/[^a-zA-Z0-9_-]/g, "");
   const type = req.query.type === "video" ? "video" : "audio";
+  const role = req.query.role === "callee" ? "callee" : "caller";
   const name = String(req.query.name || "KS Team Call").replace(/</g, "&lt;");
   const avatar = String(req.query.avatar || "").replace(/"/g, "");
   res.type("html").send(`<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><style>
   *{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,sans-serif}
-  body{background:#020208;color:#fff;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:28px 16px}
-  #remote{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#090915;z-index:0}
-  #local{position:fixed;top:18px;right:16px;width:104px;height:146px;border-radius:14px;object-fit:cover;border:2px solid #7c3aed;z-index:2;display:${type==="video"?"block":"none"}}
-  .top{z-index:2;text-align:center;margin-top:36px}
-  .av{width:88px;height:88px;border-radius:44px;background:linear-gradient(135deg,#7c3aed,#06b6d4);display:${type==="audio"?"flex":"none"};align-items:center;justify-content:center;font-size:34px;font-weight:700;margin:0 auto 14px}
-  .st{color:#9ca3af;margin-top:6px;font-size:14px}
-  .bar{z-index:2;display:flex;gap:18px;margin-bottom:18px}
-  button{width:56px;height:56px;border-radius:28px;border:none;font-size:20px;color:#fff;background:#1f2937}
-  button.off{background:#dc2626}
+  body{background:#141415;color:#ededed;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:24px 16px;overflow:hidden}
+  #remote{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#141415;z-index:0}
+  #local{position:fixed;top:16px;right:16px;width:104px;height:148px;border-radius:14px;object-fit:cover;border:2px solid #e5a00d;z-index:2;background:#19191b;display:${type==="video"?"block":"none"};transition:transform 0.2s}
+  .top{z-index:2;text-align:center;margin-top:32px;background:rgba(20,20,21,0.55);padding:14px 22px;border-radius:18px}
+  .av{width:88px;height:88px;border-radius:44px;background:#232325;border:2px solid #e5a00d;display:${type==="audio"?"flex":"none"};align-items:center;justify-content:center;font-size:32px;font-weight:700;margin:0 auto 12px;overflow:hidden;color:#e5a00d}
+  .av img{width:100%;height:100%;object-fit:cover}
+  .st{color:#a1a1a6;margin-top:6px;font-size:14px}
+  .bar{z-index:2;display:flex;gap:14px;margin-bottom:14px}
+  button{height:54px;min-width:54px;padding:0 16px;border-radius:27px;border:1px solid rgba(237,237,237,0.14);font-size:16px;color:#ededed;background:#232325}
+  button.off{background:#e5484d;border-color:#e5484d}
   </style></head><body>
   <video id="remote" autoplay playsinline></video>
   <video id="local" autoplay playsinline muted></video>
-  <div class="top"><div class="av" style="overflow:hidden">${avatar ? `<img src="${avatar}" style="width:100%;height:100%;object-fit:cover" />` : name.slice(0,2).toUpperCase()}</div><h2>${name}</h2><div id="st" class="st">Connecting ${type} call...</div></div>
-  <div class="bar"><button id="mute">🎙️</button>${type==="video"?"<button id=\"cam\">📷</button>":""}</div>
+  <div class="top"><div class="av">${avatar ? `<img src="${avatar}" />` : name.slice(0,2).toUpperCase()}</div><h2>${name}</h2><div id="st" class="st">${role==="caller"?"Calling...":"Connecting..."}</div></div>
+  <div class="bar">
+    <button id="mute">Mute</button>
+    ${type==="video" ? "<button id=\"cam\">Cam</button><button id=\"flip\">Flip</button><button id=\"rot\">Rotate</button>" : ""}
+  </div>
   <script>
-  const room="${room}", isVideo=${type==="video"};
-  let pc, stream, muted=false, camOff=false, isCaller=false, added=new Set();
+  const room="${room}", isVideo=${type==="video"}, isCaller=${role==="caller"};
+  let pc, stream, muted=false, camOff=false, facing="user", rotDeg=0, added=new Set();
   const st=t=>document.getElementById("st").textContent=t;
+  const localEl=document.getElementById("local");
+  const remoteEl=document.getElementById("remote");
+  function applyRot(){ localEl.style.transform="rotate("+rotDeg+"deg)"; }
   async function post(action,payload){return (await fetch("/api/call-room/"+room,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,payload})})).json();}
+  async function getMedia(face){
+    return navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo ? { facingMode: { ideal: face } } : false });
+  }
   async function start(){
     try{
-      stream=await navigator.mediaDevices.getUserMedia({audio:true,video:isVideo});
-      document.getElementById("local").srcObject=stream;
-      pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
+      stream=await getMedia(facing);
+      localEl.srcObject=stream;
+      pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"},{urls:"stun:stun1.l.google.com:19302"}]});
       stream.getTracks().forEach(t=>pc.addTrack(t,stream));
-      pc.ontrack=e=>{document.getElementById("remote").srcObject=e.streams[0];st("Connected");};
-      pc.onconnectionstatechange=()=>{if(pc.connectionState==="connected")st("Connected");};
-      const cur=await (await fetch("/api/call-room/"+room)).json();
-      const fresh=cur.offer && cur.updated && (Date.now()-cur.updated<45000) && !cur.answer;
-      isCaller=!fresh;
+      pc.ontrack=e=>{remoteEl.srcObject=e.streams[0];st("Connected");};
+      pc.onconnectionstatechange=()=>{if(pc.connectionState==="connected")st("Connected"); if(pc.connectionState==="failed")st("Connection failed");};
       pc.onicecandidate=e=>{if(e.candidate)post(isCaller?"callerIce":"calleeIce",e.candidate);};
       if(isCaller){
         await post("reset");
         const offer=await pc.createOffer();
         await pc.setLocalDescription(offer);
         await post("offer",offer);
-        st("Ringing... waiting for other user");
+        st("Ringing...");
       }else{
+        let cur=await (await fetch("/api/call-room/"+room)).json();
+        let tries=0;
+        while(!cur.offer && tries<15){ await new Promise(r=>setTimeout(r,600)); cur=await (await fetch("/api/call-room/"+room)).json(); tries++; }
+        if(!cur.offer){ st("Call ended"); return; }
         await pc.setRemoteDescription(new RTCSessionDescription(cur.offer));
         const ans=await pc.createAnswer();
         await pc.setLocalDescription(ans);
         await post("answer",ans);
-        st("Connecting...");
+        st("Connected");
       }
       setInterval(async()=>{
         const d=await (await fetch("/api/call-room/"+room)).json();
-        if(isCaller && d.answer && !pc.currentRemoteDescription){await pc.setRemoteDescription(new RTCSessionDescription(d.answer));}
+        if(d.status==="declined"){ st("Call declined"); return; }
+        if(isCaller && d.answer && !pc.currentRemoteDescription){ await pc.setRemoteDescription(new RTCSessionDescription(d.answer)); st("Connected"); }
         const list=isCaller?(d.calleeIce||[]):(d.callerIce||[]);
         for(const c of list){const k=JSON.stringify(c);if(!added.has(k)){added.add(k);try{await pc.addIceCandidate(new RTCIceCandidate(c));}catch{}}}
-      },1500);
-    }catch(e){st("Mic/Camera error: "+e.message);}
+      },1200);
+    }catch(e){st("Camera/Mic error: "+e.message);}
   }
-  document.getElementById("mute").onclick=e=>{muted=!muted;stream?.getAudioTracks().forEach(t=>t.enabled=!muted);e.target.classList.toggle("off",muted);};
+  document.getElementById("mute").onclick=e=>{muted=!muted;stream?.getAudioTracks().forEach(t=>t.enabled=!muted);e.target.classList.toggle("off",muted);e.target.textContent=muted?"Unmute":"Mute";};
   const camBtn=document.getElementById("cam");
   if(camBtn)camBtn.onclick=e=>{camOff=!camOff;stream?.getVideoTracks().forEach(t=>t.enabled=!camOff);e.target.classList.toggle("off",camOff);};
+  const flipBtn=document.getElementById("flip");
+  if(flipBtn)flipBtn.onclick=async()=>{
+    try{
+      facing=facing==="user"?"environment":"user";
+      const ns=await getMedia(facing);
+      const vt=ns.getVideoTracks()[0];
+      const sender=pc?.getSenders().find(s=>s.track&&s.track.kind==="video");
+      if(sender&&vt) await sender.replaceTrack(vt);
+      stream?.getVideoTracks().forEach(t=>t.stop());
+      stream=new MediaStream([...stream.getAudioTracks(),vt]);
+      localEl.srcObject=stream;
+    }catch(e){st("Switch failed");}
+  };
+  const rotBtn=document.getElementById("rot");
+  if(rotBtn)rotBtn.onclick=()=>{ rotDeg=(rotDeg+90)%360; applyRot(); };
   start();
   </script></body></html>`);
 });
-
-
-type NotifEvent = { id: string; title: string; body: string; targetUserId?: number | string | null; senderId?: number | string | null; createdAt: number };
-const recentNotifications: NotifEvent[] = [];
-
-function pushNotif(ev: Omit<NotifEvent, "id" | "createdAt">) {
-  recentNotifications.push({ ...ev, id: String(Date.now()) + Math.random().toString(36).slice(2, 6), createdAt: Date.now() });
-  if (recentNotifications.length > 60) recentNotifications.shift();
-}
 
 app.use("/api", (req, res, next) => {
   if (req.method !== "POST") return next();
@@ -134,28 +202,26 @@ app.use("/api", (req, res, next) => {
     try {
       if (res.statusCode >= 200 && res.statusCode < 300 && data && typeof data === "object") {
         const p = req.path || "";
-        const item = data.video || data.reel || data.post || data.application || data.product || data.message || data.call || data;
-        const by = item?.authorName || item?.uploaderName || item?.adminName || item?.senderName || item?.user?.name || req.body?.authorName || "KS Team Admin";
-        const senderId = item?.userId || item?.authorId || item?.senderId || item?.callerId || null;
-        if (p.startsWith("/videos")) {
+        const item = data.video || data.reel || data.post || data.application || data.product || data.message || data;
+        const by = item?.authorName || item?.uploaderName || item?.adminName || item?.senderName || item?.user?.name || req.body?.authorName || "KS Team";
+        const senderId = item?.userId || item?.authorId || item?.senderId ? String(item?.userId || item?.authorId || item?.senderId) : null;
+        if (p.includes("/videos")) {
           pushNotif({ title: `${by} posted a video`, body: item?.title || "Open Videos to watch", senderId });
-        } else if (p.startsWith("/reels")) {
+        } else if (p.includes("/reels")) {
           pushNotif({ title: `${by} shared a reel`, body: item?.title || item?.caption || "Open Reels to watch", senderId });
-        } else if (p.startsWith("/posts")) {
+        } else if (p.includes("/posts")) {
           pushNotif({ title: `${by} shared a post`, body: item?.title || String(item?.content || "View in Posts").slice(0, 90), senderId });
-        } else if (p.startsWith("/applications")) {
+        } else if (p.includes("/applications")) {
           const cat = item?.category || req.body?.category || "Store";
           const appName = item?.name || item?.title || "new app";
           pushNotif({ title: `${by} added ${appName}`, body: `Now in ${cat} · Tap to view`, senderId });
-        } else if (p.startsWith("/products")) {
+        } else if (p.includes("/products")) {
           const prodName = item?.name || item?.title || "new item";
           pushNotif({ title: `${by} listed ${prodName}`, body: "Available now in Store", senderId });
-        } else if (p.startsWith("/messages")) {
+        } else if (p.includes("/messages") && !p.includes("/read")) {
           const isVoice = String(item?.imageUrl || "").includes("voice") || item?.mediaType === "audio";
           const msgText = item?.content ? String(item.content).slice(0, 90) : (isVoice ? "Voice note" : "Sent a photo");
-          pushNotif({ title: `${by}`, body: msgText, targetUserId: item?.receiverId || req.body?.receiverId, senderId });
-        } else if (p.startsWith("/calls") && !p.includes("candidates")) {
-          pushNotif({ title: `${by}`, body: item?.type === "video" ? "Incoming video call" : "Incoming audio call", targetUserId: item?.calleeId || req.body?.calleeId, senderId });
+          pushNotif({ title: `${by}`, body: msgText, targetUserId: item?.receiverId ? String(item.receiverId) : (req.body?.receiverId ? String(req.body.receiverId) : null), senderId });
         }
       }
     } catch {}
@@ -167,12 +233,23 @@ app.use("/api", (req, res, next) => {
 app.get("/api/notifications/feed", (req, res) => {
   const since = Number(req.query.since || 0);
   const uid = req.query.userId ? String(req.query.userId) : "";
+  const now = Date.now();
+  let incomingCall: CallInvite | null = null;
+  if (uid) {
+    const inv = activeInvites.get(uid);
+    if (inv && inv.status === "ringing" && now - inv.createdAt < 45000) {
+      incomingCall = inv;
+    }
+  }
+  if (since === 0) {
+    return res.json({ notifications: [], incomingCall, now });
+  }
   const items = recentNotifications.filter(n =>
     n.createdAt > since &&
     (!n.targetUserId || (uid && String(n.targetUserId) === uid)) &&
     (!uid || !n.senderId || String(n.senderId) !== uid)
   );
-  res.json({ notifications: items, now: Date.now() });
+  res.json({ notifications: items, incomingCall, now });
 });
 
 app.use("/api", router);
