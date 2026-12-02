@@ -56,6 +56,7 @@ app.get("/call-room", (req, res) => {
   const room = String(req.query.room || "room").replace(/[^a-zA-Z0-9_-]/g, "");
   const type = req.query.type === "video" ? "video" : "audio";
   const name = String(req.query.name || "KS Team Call").replace(/</g, "&lt;");
+  const avatar = String(req.query.avatar || "").replace(/"/g, "");
   res.type("html").send(`<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><style>
   *{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,sans-serif}
   body{background:#020208;color:#fff;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:28px 16px}
@@ -70,7 +71,7 @@ app.get("/call-room", (req, res) => {
   </style></head><body>
   <video id="remote" autoplay playsinline></video>
   <video id="local" autoplay playsinline muted></video>
-  <div class="top"><div class="av">${name.slice(0,2).toUpperCase()}</div><h2>${name}</h2><div id="st" class="st">Connecting ${type} call...</div></div>
+  <div class="top"><div class="av" style="overflow:hidden">${avatar ? `<img src="${avatar}" style="width:100%;height:100%;object-fit:cover" />` : name.slice(0,2).toUpperCase()}</div><h2>${name}</h2><div id="st" class="st">Connecting ${type} call...</div></div>
   <div class="bar"><button id="mute">🎙️</button>${type==="video"?"<button id=\"cam\">📷</button>":""}</div>
   <script>
   const room="${room}", isVideo=${type==="video"};
