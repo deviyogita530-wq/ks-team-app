@@ -137,19 +137,24 @@ app.use("/api", (req, res, next) => {
         const by = item?.authorName || item?.uploaderName || item?.adminName || item?.senderName || item?.user?.name || req.body?.authorName || "KS Team Admin";
         const senderId = item?.userId || item?.authorId || item?.senderId || item?.callerId || null;
         if (p.startsWith("/videos")) {
-          pushNotif({ title: `New Video by ${by}`, body: item?.title || "A new video has been uploaded!", senderId });
+          pushNotif({ title: `${by} posted a video`, body: item?.title || "Open Videos to watch", senderId });
         } else if (p.startsWith("/reels")) {
-          pushNotif({ title: `New Reel by ${by}`, body: item?.title || item?.caption || "A new reel has been uploaded!", senderId });
+          pushNotif({ title: `${by} shared a reel`, body: item?.title || item?.caption || "Open Reels to watch", senderId });
         } else if (p.startsWith("/posts")) {
-          pushNotif({ title: `New Post by ${by}`, body: item?.title || String(item?.content || "A new post is live!").slice(0, 90), senderId });
+          pushNotif({ title: `${by} shared a post`, body: item?.title || String(item?.content || "View in Posts").slice(0, 90), senderId });
         } else if (p.startsWith("/applications")) {
-          pushNotif({ title: `New App by ${by}`, body: item?.name || item?.title || "A new app is available in Store!", senderId });
+          const cat = item?.category || req.body?.category || "Store";
+          const appName = item?.name || item?.title || "new app";
+          pushNotif({ title: `${by} added ${appName}`, body: `Now in ${cat} · Tap to view`, senderId });
         } else if (p.startsWith("/products")) {
-          pushNotif({ title: `New Product by ${by}`, body: item?.name || item?.title || "Check out the new product in Store!", senderId });
+          const prodName = item?.name || item?.title || "new item";
+          pushNotif({ title: `${by} listed ${prodName}`, body: "Available now in Store", senderId });
         } else if (p.startsWith("/messages")) {
-          pushNotif({ title: `Message from ${by}`, body: item?.content || "Sent a media/voice message", targetUserId: item?.receiverId || req.body?.receiverId, senderId });
+          const isVoice = String(item?.imageUrl || "").includes("voice") || item?.mediaType === "audio";
+          const msgText = item?.content ? String(item.content).slice(0, 90) : (isVoice ? "Voice note" : "Sent a photo");
+          pushNotif({ title: `${by}`, body: msgText, targetUserId: item?.receiverId || req.body?.receiverId, senderId });
         } else if (p.startsWith("/calls") && !p.includes("candidates")) {
-          pushNotif({ title: `Incoming Call from ${by}`, body: "Open KS Team chat to join the call", targetUserId: item?.calleeId || req.body?.calleeId, senderId });
+          pushNotif({ title: `${by}`, body: item?.type === "video" ? "Incoming video call" : "Incoming audio call", targetUserId: item?.calleeId || req.body?.calleeId, senderId });
         }
       }
     } catch {}
