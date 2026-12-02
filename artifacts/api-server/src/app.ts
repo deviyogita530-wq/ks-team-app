@@ -1,3 +1,4 @@
+import { db, usersTable } from "@workspace/db";
 import express, { type Express } from "express";
 import cors from "cors";
 import pinoHttp from "pino-http";
@@ -250,6 +251,20 @@ app.get("/api/notifications/feed", (req, res) => {
     (!uid || !n.senderId || String(n.senderId) !== uid)
   );
   res.json({ notifications: items, incomingCall, now });
+});
+
+
+app.get("/api/auth/admin-profiles", async (_req, res) => {
+  try {
+    const all = await db.select().from(usersTable);
+    const filtered = all.filter((u: any) => {
+      const un = String(u.username || "").toLowerCase();
+      return u.role === "admin" || un === "himanshu" || un === "ashish" || un === "aarush";
+    });
+    res.json(filtered.map((u: any) => ({ username: u.username, name: u.name, profilePhoto: u.profilePhoto })));
+  } catch (e: any) {
+    res.status(500).json({ error: e?.message || "Failed" });
+  }
 });
 
 app.use("/api", router);
