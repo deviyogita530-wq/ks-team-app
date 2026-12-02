@@ -117,6 +117,58 @@ app.get("/call-room", (req, res) => {
   </script></body></html>`);
 });
 
+
+type NotifEvent = { id: string; title: string; body: string; targetUserId?: number | string | null; senderId?: number | string | null; createdAt: number };
+const recentNotifications: NotifEvent[] = [];
+
+function pushNotif(ev: Omit<NotifEvent, "id" | "createdAt">) {
+  recentNotifications.push({ ...ev, id: String(Date.now()) + Math.random().toString(36).slice(2, 6), createdAt: Date.now() });
+  if (recentNotifications.length > 60) recentNotifications.shift();
+}
+
+app.use("/api", (req, res, next) => {
+  if (req.method !== "POST") return next();
+  const origJson = res.json.bind(res);
+  res.json = ((data: any) => {
+    try {
+      if (res.statusCode >= 200 && res.statusCode < 300 && data && typeof data === "object") {
+        const p = req.path || "";
+        const item = data.video || data.reel || data.post || data.application || data.product || data.message || data.call || data;
+        const by = item?.authorName || item?.uploaderName || item?.adminName || item?.senderName || item?.user?.name || req.body?.authorName || "KS Team Admin";
+        const senderId = item?.userId || item?.authorId || item?.senderId || item?.callerId || null;
+        if (p.startsWith("/videos")) {
+          pushNotif({ title: `New Video by ${by}`, body: item?.title || "A new video has been uploaded!", senderId });
+        } else if (p.startsWith("/reels")) {
+          pushNotif({ title: `New Reel by ${by}`, body: item?.title || item?.caption || "A new reel has been uploaded!", senderId });
+        } else if (p.startsWith("/posts")) {
+          pushNotif({ title: `New Post by ${by}`, body: item?.title || String(item?.content || "A new post is live!").slice(0, 90), senderId });
+        } else if (p.startsWith("/applications")) {
+          pushNotif({ title: `New App by ${by}`, body: item?.name || item?.title || "A new app is available in Store!", senderId });
+        } else if (p.startsWith("/products")) {
+          pushNotif({ title: `New Product by ${by}`, body: item?.name || item?.title || "Check out the new product in Store!", senderId });
+        } else if (p.startsWith("/messages")) {
+          pushNotif({ title: `Message from ${by}`, body: item?.content || "Sent a media/voice message", targetUserId: item?.receiverId || req.body?.receiverId, senderId });
+        } else if (p.startsWith("/calls") && !p.includes("candidates")) {
+          pushNotif({ title: `Incoming Call from ${by}`, body: "Open KS Team chat to join the call", targetUserId: item?.calleeId || req.body?.calleeId, senderId });
+        }
+      }
+    } catch {}
+    return origJson(data);
+  }) as any;
+  next();
+});
+
+app.get("/api/notifications/feed", (req, res) => {
+  const since = Number(req.query.since || 0);
+  const uid = req.query.userId ? String(req.query.userId) : "";
+  const items = recentNotifications.filter(n =>
+    n.createdAt > since &&
+    (!n.targetUserId || (uid && String(n.targetUserId) === uid)) &&
+    (!uid || !n.senderId || String(n.senderId) !== uid)
+  );
+  res.json({ notifications: items, now: Date.now() });
+});
+
 app.use("/api", router);
 
 export default app;
