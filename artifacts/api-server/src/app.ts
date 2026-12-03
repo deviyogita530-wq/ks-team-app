@@ -231,6 +231,14 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
+
+app.post("/api/notifications/broadcast", (req, res) => {
+  const { title, body, senderId } = req.body || {};
+  if (!title || !body) return res.status(400).json({ error: "Title and message required" });
+  pushNotif({ title: String(title).trim(), body: String(body).trim(), senderId: senderId ? String(senderId) : null });
+  res.json({ ok: true });
+});
+
 app.get("/api/notifications/feed", (req, res) => {
   const since = Number(req.query.since || 0);
   const uid = req.query.userId ? String(req.query.userId) : "";
