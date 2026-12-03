@@ -27,10 +27,12 @@ function getS3Client() {
 export class ObjectStorageService {
   constructor() {}
 
-  async getObjectEntityUploadURL(): Promise<{ uploadURL: string; objectPath: string }> {
+  async getObjectEntityUploadURL(fileName?: string): Promise<{ uploadURL: string; objectPath: string }> {
     const bucket = process.env.B2_BUCKET;
     if (!bucket) throw new Error("B2_BUCKET not set");
-    const key = `uploads/${randomUUID()}`;
+    const extMatch = String(fileName || "").match(/\.[a-zA-Z0-9]{1,8}$/);
+    const ext = extMatch ? extMatch[0].toLowerCase() : "";
+    const key = `uploads/${randomUUID()}${ext}`;
     const uploadURL = await getSignedUrl(
       getS3Client(),
       new PutObjectCommand({ Bucket: bucket, Key: key }),

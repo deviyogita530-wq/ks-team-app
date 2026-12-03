@@ -11,7 +11,7 @@ router.post("/storage/uploads/request-url", async (req: Request, res: Response) 
     return;
   }
   try {
-    const { uploadURL, objectPath } = await objectStorageService.getObjectEntityUploadURL();
+    const { uploadURL, objectPath } = await objectStorageService.getObjectEntityUploadURL(name);
     res.json({ uploadURL, objectPath });
   } catch (err: any) {
     res.status(500).json({ error: "Failed to generate upload URL", message: err.message });
@@ -19,7 +19,9 @@ router.post("/storage/uploads/request-url", async (req: Request, res: Response) 
 });
 
 router.get("/storage/objects/*path", async (req: Request, res: Response) => {
-  const objectPath = `/objects/${(req.params as any).path}`;
+  const rawPath = (req.params as any).path;
+  const cleanPath = Array.isArray(rawPath) ? rawPath.join("/") : String(rawPath || "");
+  const objectPath = `/objects/${cleanPath}`;
   try {
     const signedUrl = await objectStorageService.getObjectEntityDownloadURL(objectPath);
     res.redirect(302, signedUrl);
