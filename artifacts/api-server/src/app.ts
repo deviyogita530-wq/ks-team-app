@@ -452,6 +452,28 @@ app.post("/api/auth/reset-password", async (req, res) => {
   }
 });
 
+
+const messageReactions = new Map<string, Record<string, string>>();
+
+app.post("/api/messages/:id/react", (req, res) => {
+  const msgId = String(req.params.id);
+  const { userId, emoji } = req.body || {};
+  if (!userId || !emoji) return res.status(400).json({ error: "userId and emoji required" });
+  const cur = messageReactions.get(msgId) || {};
+  if (cur[String(userId)] === emoji) delete cur[String(userId)];
+  else cur[String(userId)] = String(emoji);
+  messageReactions.set(msgId, cur);
+  res.json({ ok: true, reactions: cur });
+});
+
+app.get("/api/messages/reactions", (_req, res) => {
+  const out: Record<string, Record<string, string>> = {};
+  for (const [k, v] of messageReactions.entries()) {
+    if (Object.keys(v).length > 0) out[k] = v;
+  }
+  res.json({ reactions: out });
+});
+
 app.use("/api", router);
 
 export default app;
