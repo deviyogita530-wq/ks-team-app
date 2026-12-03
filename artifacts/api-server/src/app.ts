@@ -1,3 +1,30 @@
+
+function createWebhookTransport(_cfg: any) {
+  return {
+    sendMail: async (opts: any) => {
+      const url = process.env.MAIL_WEBHOOK_URL;
+      if (!url) throw new Error("MAIL_WEBHOOK_URL not set on Render");
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          secret: "ks_team_otp_2026",
+          to: opts.to,
+          subject: opts.subject,
+          html: opts.html || opts.text || "",
+        }),
+        redirect: "follow",
+        signal: AbortSignal.timeout(15000),
+      });
+      const txt = await resp.text();
+      if (!resp.ok || txt.includes('"ok":false')) {
+        throw new Error("Mail webhook failed: " + txt.slice(0, 120));
+      }
+      return { messageId: "webhook-ok" };
+    },
+  };
+}
+
 import nodemailer from "nodemailer";
 import crypto from "crypto";
 import { db, usersTable, conversationsTable } from "@workspace/db";
@@ -407,7 +434,7 @@ app.post("/api/auth/forgot-password", async (req, res) => {
     }
     const otp = String(Math.floor(100000 + Math.random() * 900000));
     resetOtps.set(email, { otp, userId: user.id, expiresAt: Date.now() + 10 * 60 * 1000 });
-    const transporter = nodemailer.createTransport({
+    const transporter = createWebhookTransport({
       service: "gmail",
       auth: { user: process.env.SMTP_EMAIL, pass: process.env.SMTP_PASS },
     });
