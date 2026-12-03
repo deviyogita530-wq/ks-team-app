@@ -2,25 +2,24 @@
 function createWebhookTransport(_cfg: any) {
   return {
     sendMail: async (opts: any) => {
-      const url = process.env.MAIL_WEBHOOK_URL;
-      if (!url) throw new Error("MAIL_WEBHOOK_URL not set on Render");
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          secret: "ks_team_otp_2026",
-          to: opts.to,
-          subject: opts.subject,
-          html: opts.html || opts.text || "",
-        }),
-        redirect: "follow",
-        signal: AbortSignal.timeout(15000),
-      });
-      const txt = await resp.text();
-      if (!resp.ok || txt.includes('"ok":false')) {
-        throw new Error("Mail webhook failed: " + txt.slice(0, 120));
+      const apiKey = process.env.BREVO_API_KEY;
+      if (apiKey) {
+        const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
+          method: "POST",
+          headers: { "accept": "application/json", "content-type": "application/json", "api-key": apiKey },
+          body: JSON.stringify({
+            sender: { name: "KS Team", email: process.env.SMTP_EMAIL || "sh4rmaam@gmail.com" },
+            to: [{ email: opts.to }],
+            subject: opts.subject,
+            htmlContent: opts.html || opts.text || "",
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const txt = await resp.text();
+        if (!resp.ok) throw new Error("Brevo failed: " + txt.slice(0, 120));
+        return { messageId: "brevo-ok" };
       }
-      return { messageId: "webhook-ok" };
+      throw new Error("BREVO_API_KEY not set on Render");
     },
   };
 }
