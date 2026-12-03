@@ -38,8 +38,54 @@ const activeInvites = new Map<string, CallInvite>();
 type NotifEvent = { id: string; title: string; body: string; targetUserId?: string | null; senderId?: string | null; createdAt: number };
 const recentNotifications: NotifEvent[] = [];
 
-function pushNotif(ev: Omit<NotifEvent, "id" | "createdAt">) {
+
+const userPushTokens = new Map<string, Set<string>>();
+
+async function sendExpoPush(ev: { title: string; body: string; targetUserId?: string | null; senderId?: string | null; data?: any; categoryId?: string }) {
+  try {
+    const tokens = new Set<string>();
+    if (ev.targetUserId) {
+      const set = userPushTokens.get(String(ev.targetUserId));
+      if (set) set.forEach(t => tokens.add(t));
+    } else {
+      for (const [uid, set] of userPushTokens.entries()) {
+        if (ev.senderId && uid === String(ev.senderId)) continue;
+        set.forEach(t => tokens.add(t));
+      }
+    }
+    if (tokens.size === 0) return;
+    const messages = Array.from(tokens).map(to => ({
+      to,
+      sound: "default",
+      priority: "high",
+      channelId: "default",
+      title: ev.title,
+      body: ev.body,
+      ...(ev.categoryId ? { categoryId: ev.categoryId } : {}),
+      ...(ev.data ? { data: ev.data } : {}),
+    }));
+    await fetch("https://exp.host/--/api/v2/push/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(messages),
+    });
+  } catch {}
+}
+
+app.post("/api/push/register", (req, res) => {
+  const { userId, token } = req.body || {};
+  if (!userId || !token || !String(token).startsWith("ExponentPushToken")) {
+    return res.status(400).json({ error: "Valid userId and Expo token required" });
+  }
+  const uid = String(userId);
+  if (!userPushTokens.has(uid)) userPushTokens.set(uid, new Set());
+  userPushTokens.get(uid)!.add(String(token));
+  res.json({ ok: true, count: userPushTokens.get(uid)!.size });
+});
+
+function pushNotif(ev: Omit<NotifEvent, "id" | "createdAt"> & { data?: any; categoryId?: string }) {
   recentNotifications.push({ ...ev, id: String(Date.now()) + Math.random().toString(36).slice(2, 6), createdAt: Date.now() });
+  sendExpoPush(ev);
   if (recentNotifications.length > 80) recentNotifications.shift();
 }
 
@@ -60,9 +106,11 @@ app.post("/api/call-invite", (req, res) => {
   activeInvites.set(String(calleeId), inv);
   pushNotif({
     title: inv.callerName,
-    body: inv.type === "video" ? "Incoming video call · Tap to answer" : "Incoming audio call · Tap to answer",
+    body: inv.type === "video" ? "Incoming video call" : "Incoming audio call",
     targetUserId: inv.calleeId,
     senderId: inv.callerId,
+    categoryId: "incoming_call",
+    data: { kind: "incoming_call", roomId: inv.roomId, callType: inv.type, callerName: inv.callerName, callerAvatar: inv.callerAvatar, calleeId: inv.calleeId },
   });
   res.json({ ok: true, invite: inv });
 });
