@@ -1,3 +1,5 @@
+import nodemailer from "nodemailer";
+import crypto from "crypto";
 import { db, usersTable, conversationsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import express, { type Express } from "express";
@@ -199,7 +201,7 @@ app.get("/call-room", (req, res) => {
   <video id="local" autoplay playsinline muted></video>
   <div class="top"><div class="av">${avatar ? `<img src="${avatar}" />` : name.slice(0,2).toUpperCase()}</div><h2>${name}</h2><div id="st" class="st">${role==="caller"?"Calling...":"Connecting..."}</div></div>
   <div class="bar">
-    <button id="mute">Mute</button>
+    <button id="mute">Mute</button><button id="spk" style="background:#e5a00d;color:#141415;font-weight:600">Speaker</button>
     ${type==="video" ? "<button id=\"cam\">Cam</button><button id=\"flip\">Flip</button><button id=\"rot\">Rotate</button>" : ""}
   </div>
   <script>
@@ -248,6 +250,14 @@ app.get("/call-room", (req, res) => {
       },1200);
     }catch(e){st("Camera/Mic error: "+e.message);}
   }
+  let spkOn=true;
+  document.getElementById("spk").onclick=e=>{
+    spkOn=!spkOn;
+    remoteEl.volume=spkOn?1.0:0.28;
+    e.target.textContent=spkOn?"Speaker":"Ear";
+    e.target.style.background=spkOn?"#e5a00d":"#232325";
+    e.target.style.color=spkOn?"#141415":"#ededed";
+  };
   document.getElementById("mute").onclick=e=>{muted=!muted;stream?.getAudioTracks().forEach(t=>t.enabled=!muted);e.target.classList.toggle("off",muted);e.target.textContent=muted?"Unmute":"Mute";};
   const camBtn=document.getElementById("cam");
   if(camBtn)camBtn.onclick=e=>{camOff=!camOff;stream?.getVideoTracks().forEach(t=>t.enabled=!camOff);e.target.classList.toggle("off",camOff);};
@@ -379,6 +389,66 @@ app.get("/api/auth/admin-profiles", async (_req, res) => {
     res.json(filtered.map((u: any) => ({ username: u.username, name: u.name, profilePhoto: u.profilePhoto })));
   } catch (e: any) {
     res.status(500).json({ error: e?.message || "Failed" });
+  }
+});
+
+
+const resetOtps = new Map<string, { otp: string; userId: number; expiresAt: number }>();
+
+app.post("/api/auth/forgot-password", async (req, res) => {
+  try {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!email) return res.status(400).json({ error: "Please enter your registered Gmail" });
+    const all = await db.select().from(usersTable);
+    const user = all.find((u: any) => String(u.email || "").trim().toLowerCase() === email);
+    if (!user) return res.status(404).json({ error: "No account found with this Gmail" });
+    if (!process.env.SMTP_EMAIL || !process.env.SMTP_PASS) {
+      return res.status(500).json({ error: "Email service not configured on server" });
+    }
+    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    resetOtps.set(email, { otp, userId: user.id, expiresAt: Date.now() + 10 * 60 * 1000 });
+    const transporter = nodemailer.createTransport({
+      service: "gmail",
+      auth: { user: process.env.SMTP_EMAIL, pass: process.env.SMTP_PASS },
+    });
+    await transporter.sendMail({
+      from: `"KS Team" <${process.env.SMTP_EMAIL}>`,
+      to: email,
+      subject: "KS Team - Password Reset Code",
+      text: `Your KS Team password reset OTP is ${otp}. It expires in 10 minutes.`,
+      html: `<div style="background:#141415;color:#ededed;padding:28px;font-family:system-ui,sans-serif;border-radius:14px;max-width:420px;margin:auto">
+        <div style="font-size:18px;font-weight:700;color:#e5a00d;margin-bottom:8px">KS Team</div>
+        <div style="font-size:15px;color:#a1a1a6;margin-bottom:18px">Use this 6-digit code to reset your password:</div>
+        <div style="background:#232325;border:1px solid #333;border-radius:10px;padding:16px;text-align:center;font-size:30px;font-weight:700;letter-spacing:8px;color:#ededed">${otp}</div>
+        <div style="font-size:12px;color:#85858b;margin-top:16px">This code expires in 10 minutes. If you did not request this, ignore this email.</div>
+      </div>`,
+    });
+    res.json({ ok: true, message: "OTP sent to your Gmail" });
+  } catch (e: any) {
+    res.status(500).json({ error: e?.message || "Failed to send OTP" });
+  }
+});
+
+app.post("/api/auth/reset-password", async (req, res) => {
+  try {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const otp = String(req.body?.otp || "").trim();
+    const newPassword = String(req.body?.newPassword || "");
+    if (!email || !otp || newPassword.length < 4) {
+      return res.status(400).json({ error: "Email, 6-digit OTP, and new password are required" });
+    }
+    const entry = resetOtps.get(email);
+    if (!entry || entry.otp !== otp) return res.status(400).json({ error: "Invalid OTP" });
+    if (Date.now() > entry.expiresAt) {
+      resetOtps.delete(email);
+      return res.status(400).json({ error: "OTP expired. Please request a new one" });
+    }
+    const hashed = crypto.createHash("sha256").update(newPassword + "ksteam_salt_2024").digest("hex");
+    await db.update(usersTable).set({ password: hashed }).where(eq(usersTable.id, entry.userId));
+    resetOtps.delete(email);
+    res.json({ ok: true, message: "Password updated successfully" });
+  } catch (e: any) {
+    res.status(500).json({ error: e?.message || "Failed to reset password" });
   }
 });
 
