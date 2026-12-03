@@ -268,8 +268,18 @@ app.use("/api", (req, res, next) => {
           const prodName = item?.name || item?.title || "new item";
           pushNotif({ title: `${by} listed ${prodName}`, body: "Available now in Store", senderId });
         } else if (p.includes("/messages") && !p.includes("/read")) {
-          const isVoice = String(item?.imageUrl || "").includes("voice") || item?.mediaType === "audio";
-          const msgText = item?.content ? String(item.content).slice(0, 90) : (isVoice ? "Voice note" : "Sent a photo");
+          const mediaUrl = String(item?.imageUrl || item?.mediaUrl || item?.fileUrl || req.body?.imageUrl || "");
+          const rawText = item?.text || item?.content || item?.message || req.body?.text || req.body?.content || "";
+          const isVoice = /\.(m4a|webm|mp3|ogg|wav)(\?|$)/i.test(mediaUrl) || mediaUrl.includes("voice_");
+          const isVideo = /\.(mp4|mov|mkv)(\?|$)/i.test(mediaUrl);
+          const isImage = /\.(jpg|jpeg|png|gif|webp)(\?|$)/i.test(mediaUrl) || mediaUrl.startsWith("data:image");
+          const msgText = rawText
+            ? String(rawText).slice(0, 100)
+            : isVoice ? "Voice message"
+            : isVideo ? "Video"
+            : isImage ? "Photo"
+            : mediaUrl ? "Shared a file"
+            : "New message";
           pushNotif({ title: `${by}`, body: msgText, targetUserId: item?.receiverId ? String(item.receiverId) : (req.body?.receiverId ? String(req.body.receiverId) : null), senderId });
         }
       }
