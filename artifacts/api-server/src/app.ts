@@ -64,6 +64,7 @@ async function sendExpoPush(ev: { title: string; body: string; targetUserId?: st
       body: ev.body,
       ...(ev.categoryId ? { categoryId: ev.categoryId } : {}),
       data: { ...(ev.data || {}), ...(ev.image ? { senderImage: ev.image } : {}) },
+      ...(ev.image ? { richContent: { image: ev.image } } : {}),
     }));
     await fetch("https://exp.host/--/api/v2/push/send", {
       method: "POST",
