@@ -1,4 +1,5 @@
-import { db, usersTable } from "@workspace/db";
+import { db, usersTable, conversationsTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
 import express, { type Express } from "express";
 import cors from "cors";
 import pinoHttp from "pino-http";
@@ -41,7 +42,7 @@ const recentNotifications: NotifEvent[] = [];
 
 const userPushTokens = new Map<string, Set<string>>();
 
-async function sendExpoPush(ev: { title: string; body: string; targetUserId?: string | null; senderId?: string | null; data?: any; categoryId?: string }) {
+async function sendExpoPush(ev: { title: string; body: string; targetUserId?: string | null; senderId?: string | null; data?: any; categoryId?: string; image?: string }) {
   try {
     const tokens = new Set<string>();
     if (ev.targetUserId) {
@@ -63,6 +64,7 @@ async function sendExpoPush(ev: { title: string; body: string; targetUserId?: st
       body: ev.body,
       ...(ev.categoryId ? { categoryId: ev.categoryId } : {}),
       ...(ev.data ? { data: ev.data } : {}),
+      ...(ev.image ? { richContent: { image: ev.image } } : {}),
     }));
     await fetch("https://exp.host/--/api/v2/push/send", {
       method: "POST",
@@ -71,6 +73,29 @@ async function sendExpoPush(ev: { title: string; body: string; targetUserId?: st
     });
   } catch {}
 }
+
+
+app.get("/api/users/:id/avatar.jpg", async (req, res) => {
+  try {
+    const uid = Number(req.params.id);
+    if (!uid) return res.status(404).end();
+    const [u] = await db.select().from(usersTable).where(eq(usersTable.id, uid)).limit(1);
+    const photo = String((u as any)?.profilePhoto || "");
+    if (!photo) return res.status(404).end();
+    if (photo.startsWith("data:image/")) {
+      const m = photo.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+      if (m) {
+        res.setHeader("Content-Type", m[1]);
+        res.setHeader("Cache-Control", "public, max-age=300");
+        return res.send(Buffer.from(m[2], "base64"));
+      }
+    }
+    if (photo.startsWith("http")) return res.redirect(302, photo);
+    return res.redirect(302, `https://ks-team-app1.onrender.com/api/storage/objects${photo.replace("/objects", "")}`);
+  } catch {
+    res.status(404).end();
+  }
+});
 
 app.post("/api/push/register", (req, res) => {
   const { userId, token } = req.body || {};
@@ -83,7 +108,7 @@ app.post("/api/push/register", (req, res) => {
   res.json({ ok: true, count: userPushTokens.get(uid)!.size });
 });
 
-function pushNotif(ev: Omit<NotifEvent, "id" | "createdAt"> & { data?: any; categoryId?: string }) {
+function pushNotif(ev: Omit<NotifEvent, "id" | "createdAt"> & { data?: any; categoryId?: string; image?: string }) {
   recentNotifications.push({ ...ev, id: String(Date.now()) + Math.random().toString(36).slice(2, 6), createdAt: Date.now() });
   sendExpoPush(ev);
   if (recentNotifications.length > 80) recentNotifications.shift();
@@ -110,6 +135,7 @@ app.post("/api/call-invite", (req, res) => {
     targetUserId: inv.calleeId,
     senderId: inv.callerId,
     categoryId: "incoming_call",
+    image: inv.callerId ? `https://ks-team-app1.onrender.com/api/users/${inv.callerId}/avatar.jpg?t=${Date.now()}` : undefined,
     data: { kind: "incoming_call", roomId: inv.roomId, callType: inv.type, callerName: inv.callerName, callerAvatar: inv.callerAvatar, calleeId: inv.calleeId },
   });
   res.json({ ok: true, invite: inv });
@@ -280,7 +306,30 @@ app.use("/api", (req, res, next) => {
             : isImage ? "Photo"
             : mediaUrl ? "Shared a file"
             : "New message";
-          pushNotif({ title: `${by}`, body: msgText, targetUserId: item?.receiverId ? String(item.receiverId) : (req.body?.receiverId ? String(req.body.receiverId) : null), senderId });
+          const convoMatch = p.match(/\/conversations\/(\d+)\/messages/);
+          const convoId = convoMatch ? Number(convoMatch[1]) : Number(item?.conversationId || 0);
+          const sId = String(item?.senderId || (req as any).authUser?.id || senderId || "");
+          (async () => {
+            try {
+              let receiverId: string | null = item?.receiverId ? String(item.receiverId) : null;
+              if (!receiverId && convoId) {
+                const [convo] = await db.select().from(conversationsTable).where(eq(conversationsTable.id, convoId)).limit(1);
+                if (convo) {
+                  const ids = [(convo as any).user1Id, (convo as any).user2Id, (convo as any).participant1Id, (convo as any).participant2Id, (convo as any).userAId, (convo as any).userBId].filter(Boolean).map(String);
+                  receiverId = ids.find(id => id !== sId) || null;
+                }
+              }
+              if (!receiverId) return; // Never broadcast private chat messages!
+              let senderName = by;
+              let senderImage: string | undefined = undefined;
+              if (sId && Number(sId)) {
+                const [su] = await db.select().from(usersTable).where(eq(usersTable.id, Number(sId))).limit(1);
+                if (su?.name) senderName = su.name;
+                if ((su as any)?.profilePhoto) senderImage = `https://ks-team-app1.onrender.com/api/users/${sId}/avatar.jpg?t=${Date.now()}`;
+              }
+              pushNotif({ title: senderName, body: msgText, targetUserId: receiverId, senderId: sId, image: senderImage });
+            } catch {}
+          })();
         }
       }
     } catch {}
