@@ -36,7 +36,7 @@ const callRooms = new Map<string, { offer?: any; answer?: any; callerIce: any[];
 type CallInvite = { id: string; roomId: string; callerId: string; callerName: string; callerAvatar: string; calleeId: string; type: "audio" | "video"; status: "ringing" | "accepted" | "declined"; createdAt: number };
 const activeInvites = new Map<string, CallInvite>();
 
-type NotifEvent = { id: string; title: string; body: string; targetUserId?: string | null; senderId?: string | null; createdAt: number };
+type NotifEvent = { id: string; title: string; body: string; image?: string; targetUserId?: string | null; senderId?: string | null; createdAt: number };
 const recentNotifications: NotifEvent[] = [];
 
 
@@ -63,8 +63,7 @@ async function sendExpoPush(ev: { title: string; body: string; targetUserId?: st
       title: ev.title,
       body: ev.body,
       ...(ev.categoryId ? { categoryId: ev.categoryId } : {}),
-      ...(ev.data ? { data: ev.data } : {}),
-      ...(ev.image ? { richContent: { image: ev.image } } : {}),
+      data: { ...(ev.data || {}), ...(ev.image ? { senderImage: ev.image } : {}) },
     }));
     await fetch("https://exp.host/--/api/v2/push/send", {
       method: "POST",
