@@ -541,4 +541,85 @@ app.delete("/api/messages/conversations/:id", async (req, res) => {
   }
 });
 
+
+async function ensureOrderTables() {
+  const { db } = await import("@workspace/db");
+  const { sql } = await import("drizzle-orm");
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS ks_product_files (product_id INTEGER PRIMARY KEY, file_url TEXT NOT NULL, file_name TEXT)`);
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS ks_orders (id SERIAL PRIMARY KEY, user_id INTEGER, username TEXT, items_json TEXT, total_amount NUMERIC, status TEXT DEFAULT 'pending', created_at TIMESTAMP DEFAULT NOW())`);
+}
+
+app.get("/api/products/files", async (_req, res) => {
+  try {
+    await ensureOrderTables();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const r: any = await db.execute(sql`SELECT product_id, file_url, file_name FROM ks_product_files`);
+    const map: Record<string, { fileUrl: string; fileName: string }> = {};
+    for (const row of (r.rows || r || [])) {
+      map[String(row.product_id)] = { fileUrl: row.file_url, fileName: row.file_name || "product-file" };
+    }
+    res.json({ files: map });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
+app.post("/api/products/:id/file", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const pid = Number(req.params.id);
+    const { fileUrl, fileName } = req.body || {};
+    if (!pid || !fileUrl) return res.status(400).json({ error: "Missing fields" });
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    await db.execute(sql`INSERT INTO ks_product_files (product_id, file_url, file_name) VALUES (${pid}, ${fileUrl}, ${fileName || "file"}) ON CONFLICT (product_id) DO UPDATE SET file_url = EXCLUDED.file_url, file_name = EXCLUDED.file_name`);
+    res.json({ ok: true });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
+app.get("/api/orders", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const uid = req.query.userId ? Number(req.query.userId) : null;
+    const r: any = uid
+      ? await db.execute(sql`SELECT * FROM ks_orders WHERE user_id = ${uid} ORDER BY id DESC`)
+      : await db.execute(sql`SELECT * FROM ks_orders ORDER BY id DESC LIMIT 100`);
+    res.json({ orders: r.rows || r || [] });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
+app.post("/api/orders", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const { userId, username, items, totalAmount } = req.body || {};
+    if (!userId || !items) return res.status(400).json({ error: "Missing order fields" });
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const itemsJson = typeof items === "string" ? items : JSON.stringify(items);
+    const r: any = await db.execute(sql`INSERT INTO ks_orders (user_id, username, items_json, total_amount, status) VALUES (${Number(userId)}, ${String(username || "user")}, ${itemsJson}, ${Number(totalAmount || 0)}, 'pending') RETURNING *`);
+    res.json({ ok: true, order: (r.rows || r)?.[0] });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Order failed" }); }
+});
+
+app.post("/api/orders/:id/approve", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    await db.execute(sql`UPDATE ks_orders SET status = 'approved' WHERE id = ${Number(req.params.id)}`);
+    res.json({ ok: true });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Approve failed" }); }
+});
+
+app.post("/api/orders/:id/reject", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    await db.execute(sql`UPDATE ks_orders SET status = 'rejected' WHERE id = ${Number(req.params.id)}`);
+    res.json({ ok: true });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Reject failed" }); }
+});
+
 export default app;
