@@ -11,7 +11,6 @@ const router = Router();
 const ADMIN_CREDENTIALS: Record<string, { password: string; name: string }> = {
   himanshu: { password: "ksteam", name: "Himanshu Sharma" },
   ashish: { password: "ksteam", name: "Ashish Kumawat" },
-  aarush: { password: "ksteam", name: "Aarush Kumawat" },
 };
 
 function hashPassword(password: string): string {

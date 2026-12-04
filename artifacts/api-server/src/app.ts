@@ -502,4 +502,43 @@ app.get("/api/messages/reactions", (_req, res) => {
 
 app.use("/api", router);
 
+
+const msgReactions: Record<string, Record<string, string>> = {};
+const typingState: Record<string, number> = {};
+
+app.get("/api/messages/reactions", (_req, res) => res.json({ reactions: msgReactions }));
+app.post("/api/messages/:id/react", (req, res) => {
+  const id = String(req.params.id);
+  const { userId, emoji } = req.body || {};
+  if (!userId || !emoji) return res.status(400).json({ error: "Missing fields" });
+  if (!msgReactions[id]) msgReactions[id] = {};
+  if (msgReactions[id][String(userId)] === emoji) delete msgReactions[id][String(userId)];
+  else msgReactions[id][String(userId)] = emoji;
+  res.json({ reactions: msgReactions[id] });
+});
+
+app.post("/api/messages/conversations/:id/typing", (req, res) => {
+  const key = `${req.params.id}:${req.body?.userId}`;
+  typingState[key] = Date.now();
+  res.json({ ok: true });
+});
+
+app.get("/api/messages/conversations/:id/typing", (req, res) => {
+  const key = `${req.params.id}:${req.query?.otherId}`;
+  const last = typingState[key] || 0;
+  res.json({ typing: Date.now() - last < 4000 });
+});
+
+app.delete("/api/messages/conversations/:id", async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    const { db, messagesTable } = await import("@workspace/db");
+    const { eq } = await import("drizzle-orm");
+    await db.delete(messagesTable).where(eq(messagesTable.conversationId, convId));
+    res.json({ ok: true });
+  } catch (e: any) {
+    res.status(500).json({ error: e?.message || "Delete failed" });
+  }
+});
+
 export default app;
