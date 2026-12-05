@@ -622,4 +622,26 @@ app.post("/api/orders/:id/reject", async (req, res) => {
   } catch (e: any) { res.status(500).json({ error: e?.message || "Reject failed" }); }
 });
 
+
+app.delete("/api/orders/by-product", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const uid = Number(req.query.userId || req.body?.userId);
+    const pid = Number(req.query.productId || req.body?.productId);
+    if (!uid || !pid) return res.status(400).json({ error: "Missing params" });
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const r: any = await db.execute(sql`SELECT id, items_json FROM ks_orders WHERE user_id = ${uid} AND status = 'pending'`);
+    for (const row of (r.rows || r || [])) {
+      try {
+        const items = JSON.parse(row.items_json || "[]");
+        if (items.some((it: any) => Number(it.productId) === pid)) {
+          await db.execute(sql`DELETE FROM ks_orders WHERE id = ${row.id}`);
+        }
+      } catch {}
+    }
+    res.json({ ok: true });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
 export default app;
