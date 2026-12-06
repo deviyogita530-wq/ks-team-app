@@ -546,6 +546,7 @@ async function ensureOrderTables() {
   const { db } = await import("@workspace/db");
   const { sql } = await import("drizzle-orm");
   await db.execute(sql`CREATE TABLE IF NOT EXISTS ks_product_files (product_id INTEGER PRIMARY KEY, file_url TEXT NOT NULL, file_name TEXT)`);
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS ks_coupons (code TEXT PRIMARY KEY, discount_percent INTEGER NOT NULL, created_at TIMESTAMP DEFAULT NOW())`);
   await db.execute(sql`CREATE TABLE IF NOT EXISTS ks_orders (id SERIAL PRIMARY KEY, user_id INTEGER, username TEXT, items_json TEXT, total_amount NUMERIC, status TEXT DEFAULT 'pending', utr_number TEXT, created_at TIMESTAMP DEFAULT NOW())`);
   try { await db.execute(sql`ALTER TABLE ks_orders ADD COLUMN IF NOT EXISTS utr_number TEXT`); } catch {}
 }
@@ -598,7 +599,7 @@ app.post("/api/orders", async (req, res) => {
     const { db } = await import("@workspace/db");
     const { sql } = await import("drizzle-orm");
     const itemsJson = typeof items === "string" ? items : JSON.stringify(items);
-    const r: any = await db.execute(sql`INSERT INTO ks_orders (user_id, username, items_json, total_amount, status) VALUES (${Number(userId)}, ${String(username || "user")}, ${itemsJson}, ${Number(totalAmount || 0)}, 'pending') RETURNING *`);
+    const r: any = await db.execute(sql`INSERT INTO ks_orders (user_id, username, items_json, total_amount, status) VALUES (${Number(userId)}, ${String(username || "user")}, ${itemsJson}, ${Number(totalAmount || 0)}, ${Number(totalAmount || 0) <= 0 ? 'approved' : 'pending'}) RETURNING *`);
     res.json({ ok: true, order: (r.rows || r)?.[0] });
   } catch (e: any) { res.status(500).json({ error: e?.message || "Order failed" }); }
 });
@@ -667,6 +668,86 @@ app.post("/api/orders/:id/submit-utr", async (req, res) => {
     await db.execute(sql`UPDATE ks_orders SET utr_number = ${utr}, status = 'approved' WHERE id = ${orderId}`);
     res.json({ ok: true, status: "approved" });
   } catch (e: any) { res.status(500).json({ error: e?.message || "Verification failed" }); }
+});
+
+
+app.get("/api/orders/:id/status", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const r: any = await db.execute(sql`SELECT id, status, utr_number FROM ks_orders WHERE id = ${Number(req.params.id)}`);
+    const row = (r.rows || r || [])[0];
+    if (!row) return res.status(404).json({ error: "Not found" });
+    res.json({ id: row.id, status: row.status, utr: row.utr_number });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
+// YouPI-PG / Android SMS Observer Webhook (auto-approves matching pending order)
+app.post("/api/youpi/webhook", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const { amount, text, utr } = req.body || {};
+    let amt = Number(amount || 0);
+    if (!amt && text) {
+      const m = String(text).match(/(?:rs\.?|inr|₹)\s*([0-9]+(?:\.[0-9]+)?)/i);
+      if (m) amt = Number(m[1]);
+    }
+    if (!amt) return res.status(400).json({ error: "Amount not found" });
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const r: any = await db.execute(sql`SELECT id, total_amount FROM ks_orders WHERE status = 'pending' ORDER BY id DESC LIMIT 20`);
+    const match = (r.rows || r || []).find((o: any) => Math.round(Number(o.total_amount)) === Math.round(amt));
+    if (!match) return res.json({ ok: false, message: "No matching pending order" });
+    await db.execute(sql`UPDATE ks_orders SET status = 'approved', utr_number = ${utr ? String(utr) : "YOUPI-AUTO"} WHERE id = ${match.id}`);
+    res.json({ ok: true, approvedOrderId: match.id });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Webhook error" }); }
+});
+
+app.get("/api/coupons", async (_req, res) => {
+  try {
+    await ensureOrderTables();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const r: any = await db.execute(sql`SELECT code, discount_percent FROM ks_coupons ORDER BY created_at DESC`);
+    res.json({ coupons: r.rows || r || [] });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
+app.post("/api/coupons", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const code = String(req.body?.code || "").trim().toUpperCase();
+    const pct = Math.min(99, Math.max(1, Number(req.body?.discountPercent || 0)));
+    if (!code || !pct) return res.status(400).json({ error: "Invalid coupon" });
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    await db.execute(sql`INSERT INTO ks_coupons (code, discount_percent) VALUES (${code}, ${pct}) ON CONFLICT (code) DO UPDATE SET discount_percent = EXCLUDED.discount_percent`);
+    res.json({ ok: true, code, discountPercent: pct });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
+app.delete("/api/coupons/:code", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    await db.execute(sql`DELETE FROM ks_coupons WHERE code = ${String(req.params.code).toUpperCase()}`);
+    res.json({ ok: true });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
+app.post("/api/coupons/apply", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const code = String(req.body?.code || "").trim().toUpperCase();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const r: any = await db.execute(sql`SELECT code, discount_percent FROM ks_coupons WHERE code = ${code}`);
+    const row = (r.rows || r || [])[0];
+    if (!row) return res.status(404).json({ error: "Invalid coupon code" });
+    res.json({ valid: true, code: row.code, discountPercent: Number(row.discount_percent) });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
 });
 
 export default app;
