@@ -546,7 +546,8 @@ async function ensureOrderTables() {
   const { db } = await import("@workspace/db");
   const { sql } = await import("drizzle-orm");
   await db.execute(sql`CREATE TABLE IF NOT EXISTS ks_product_files (product_id INTEGER PRIMARY KEY, file_url TEXT NOT NULL, file_name TEXT)`);
-  await db.execute(sql`CREATE TABLE IF NOT EXISTS ks_orders (id SERIAL PRIMARY KEY, user_id INTEGER, username TEXT, items_json TEXT, total_amount NUMERIC, status TEXT DEFAULT 'pending', created_at TIMESTAMP DEFAULT NOW())`);
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS ks_orders (id SERIAL PRIMARY KEY, user_id INTEGER, username TEXT, items_json TEXT, total_amount NUMERIC, status TEXT DEFAULT 'pending', utr_number TEXT, created_at TIMESTAMP DEFAULT NOW())`);
+  try { await db.execute(sql`ALTER TABLE ks_orders ADD COLUMN IF NOT EXISTS utr_number TEXT`); } catch {}
 }
 
 app.get("/api/products/files", async (_req, res) => {
@@ -652,4 +653,20 @@ app.delete("/api/orders/by-product", async (req, res) => {
     await db.execute(sql`DELETE FROM users WHERE LOWER(username) = 'aarush'`);
   } catch {}
 })();
+
+app.post("/api/orders/:id/submit-utr", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const orderId = Number(req.params.id);
+    const utr = String(req.body?.utr || "").trim();
+    if (!/^\d{12}$/.test(utr)) return res.status(400).json({ error: "Please enter a valid 12-digit UPI UTR / Ref number." });
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const dup: any = await db.execute(sql`SELECT id FROM ks_orders WHERE utr_number = ${utr} AND id != ${orderId}`);
+    if ((dup.rows || dup || []).length > 0) return res.status(400).json({ error: "This UTR number has already been used." });
+    await db.execute(sql`UPDATE ks_orders SET utr_number = ${utr}, status = 'approved' WHERE id = ${orderId}`);
+    res.json({ ok: true, status: "approved" });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Verification failed" }); }
+});
+
 export default app;
