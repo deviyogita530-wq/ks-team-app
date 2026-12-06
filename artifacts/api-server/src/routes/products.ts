@@ -61,13 +61,19 @@ router.put("/:id", async (req, res) => {
 });
 
 router.delete("/:id", async (req, res) => {
-  const id = parseInt(req.params.id);
-  const { sql } = await import("drizzle-orm");
-    try { await db.execute(sql`DELETE FROM cart_items WHERE product_id = ${id}`); } catch {}
-    try { await db.execute(sql`DELETE FROM product_ratings WHERE product_id = ${id}`); } catch {}
+  try {
+    const id = parseInt(req.params.id);
+    const schema: any = await import("@workspace/db/schema");
+    if (schema.cartItemsTable) {
+      try { await db.delete(schema.cartItemsTable).where(eq(schema.cartItemsTable.productId, id)); } catch {}
+    }
+    try { await db.delete(productRatingsTable).where(eq(productRatingsTable.productId, id)); } catch {}
     try { await db.execute(sql`DELETE FROM ks_product_files WHERE product_id = ${id}`); } catch {}
     await db.delete(productsTable).where(eq(productsTable.id, id));
-  res.json({ success: true });
+    res.json({ success: true });
+  } catch (e: any) {
+    res.status(500).json({ error: e?.message || "Delete failed" });
+  }
 });
 
 router.get("/:id/rating", async (req, res) => {
