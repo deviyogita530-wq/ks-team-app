@@ -63,16 +63,20 @@ router.put("/:id", async (req, res) => {
 router.delete("/:id", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const schema: any = await import("@workspace/db/schema");
-    if (schema.cartItemsTable) {
-      try { await db.delete(schema.cartItemsTable).where(eq(schema.cartItemsTable.productId, id)); } catch {}
+    const refs: any = await db.execute(sql`
+      SELECT c.conrelid::regclass::text AS tbl, a.attname AS col
+      FROM pg_constraint c
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+      WHERE c.contype = 'f' AND c.confrelid = 'products'::regclass
+    `);
+    for (const r of (refs.rows || refs || [])) {
+      try { await db.execute(sql.raw(`DELETE FROM ${r.tbl} WHERE "${r.col}" = ${id}`)); } catch {}
     }
-    try { await db.delete(productRatingsTable).where(eq(productRatingsTable.productId, id)); } catch {}
     try { await db.execute(sql`DELETE FROM ks_product_files WHERE product_id = ${id}`); } catch {}
     await db.delete(productsTable).where(eq(productsTable.id, id));
     res.json({ success: true });
   } catch (e: any) {
-    res.status(500).json({ error: e?.message || "Delete failed" });
+    res.status(500).json({ error: e?.cause?.message || e?.message || "Delete failed" });
   }
 });
 
