@@ -644,4 +644,12 @@ app.delete("/api/orders/by-product", async (req, res) => {
   } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
 });
 
+
+(async () => {
+  try {
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    await db.execute(sql`DELETE FROM users WHERE LOWER(username) = 'aarush'`);
+  } catch {}
+})();
 export default app;
