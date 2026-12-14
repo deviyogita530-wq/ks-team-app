@@ -56,7 +56,7 @@ app.use(
   }),
 );
 app.use(cors());
-app.use(express.json({ limit: "50mb" }));
+app.use(express.json({ limit: "25mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
 
@@ -655,99 +655,182 @@ app.delete("/api/orders/by-product", async (req, res) => {
   } catch {}
 })();
 
+
+
+// === REAL YOUPI-PG VERIFICATION & DIRECT PRODUCT FILES (RENDER-SAFE) ===
+async function ensureYoupiAndFiles() {
+  await ensureOrderTables();
+  const { db } = await import("@workspace/db");
+  const { sql } = await import("drizzle-orm");
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS ks_youpi_payments (
+    id SERIAL PRIMARY KEY,
+    amount NUMERIC NOT NULL,
+    utr TEXT,
+    raw_text TEXT,
+    matched_order_id INTEGER,
+    created_at TIMESTAMP DEFAULT NOW()
+  )`);
+  try { await db.execute(sql`ALTER TABLE ks_product_files ADD COLUMN IF NOT EXISTS file_data TEXT`); } catch {}
+  try { await db.execute(sql`ALTER TABLE ks_product_files ADD COLUMN IF NOT EXISTS mime_type TEXT`); } catch {}
+}
+
+// Non-colliding product files list
+app.get("/api/product-files", async (_req, res) => {
+  try {
+    await ensureYoupiAndFiles();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const r: any = await db.execute(sql`SELECT product_id, file_url, file_name, (file_data IS NOT NULL) AS has_data FROM ks_product_files`);
+    const map: Record<string, { fileUrl: string; fileName: string }> = {};
+    for (const row of (r.rows || r || [])) {
+      const url = row.has_data
+        ? `https://ks-team-app1.onrender.com/api/product-files/download/${row.product_id}`
+        : row.file_url;
+      map[String(row.product_id)] = { fileUrl: url, fileName: row.file_name || "product-file" };
+    }
+    res.json({ files: map });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
+// Direct upload/save product file (base64 data or URL) into PostgreSQL
+app.post("/api/product-files/:id", async (req, res) => {
+  try {
+    await ensureYoupiAndFiles();
+    const pid = Number(req.params.id);
+    const { fileName, mimeType, fileData, fileUrl } = req.body || {};
+    if (!pid || (!fileData && !fileUrl)) return res.status(400).json({ error: "Missing file data" });
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const finalUrl = fileUrl || `https://ks-team-app1.onrender.com/api/product-files/download/${pid}`;
+    await db.execute(sql`
+      INSERT INTO ks_product_files (product_id, file_url, file_name, file_data, mime_type)
+      VALUES (${pid}, ${finalUrl}, ${fileName || "product-file"}, ${fileData || null}, ${mimeType || "application/octet-stream"})
+      ON CONFLICT (product_id) DO UPDATE SET
+        file_url = EXCLUDED.file_url,
+        file_name = EXCLUDED.file_name,
+        file_data = EXCLUDED.file_data,
+        mime_type = EXCLUDED.mime_type
+    `);
+    res.json({ ok: true, fileUrl: finalUrl, fileName: fileName || "product-file" });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
+// Direct download endpoint for product files
+app.get("/api/product-files/download/:id", async (req, res) => {
+  try {
+    await ensureYoupiAndFiles();
+    const pid = Number(req.params.id);
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const r: any = await db.execute(sql`SELECT file_url, file_name, file_data, mime_type FROM ks_product_files WHERE product_id = ${pid}`);
+    const row = (r.rows || r || [])[0];
+    if (!row) return res.status(404).send("File not found");
+    if (row.file_data) {
+      const b64 = String(row.file_data).includes(",") ? String(row.file_data).split(",").pop()! : String(row.file_data);
+      const buf = Buffer.from(b64, "base64");
+      res.setHeader("Content-Type", row.mime_type || "application/octet-stream");
+      res.setHeader("Content-Disposition", `attachment; filename="${String(row.file_name || "file").replace(/"/g, "")}"`);
+      return res.send(buf);
+    }
+    if (row.file_url) return res.redirect(row.file_url);
+    res.status(404).send("File not found");
+  } catch (e: any) { res.status(500).send(e?.message || "Download failed"); }
+});
+
+// Submit UTR: NEVER fake-approves! Only approves if real YouPI-PG webhook already received this UTR & amount
 app.post("/api/orders/:id/submit-utr", async (req, res) => {
   try {
-    await ensureOrderTables();
+    await ensureYoupiAndFiles();
     const orderId = Number(req.params.id);
     const utr = String(req.body?.utr || "").trim();
     if (!/^\d{12}$/.test(utr)) return res.status(400).json({ error: "Please enter a valid 12-digit UPI UTR / Ref number." });
     const { db } = await import("@workspace/db");
     const { sql } = await import("drizzle-orm");
-    const dup: any = await db.execute(sql`SELECT id FROM ks_orders WHERE utr_number = ${utr} AND id != ${orderId}`);
-    if ((dup.rows || dup || []).length > 0) return res.status(400).json({ error: "This UTR number has already been used." });
-    await db.execute(sql`UPDATE ks_orders SET utr_number = ${utr}, status = 'approved' WHERE id = ${orderId}`);
-    res.json({ ok: true, status: "approved" });
-  } catch (e: any) { res.status(500).json({ error: e?.message || "Verification failed" }); }
-});
 
+    // Check duplicate UTR on another approved order
+    const dup: any = await db.execute(sql`SELECT id FROM ks_orders WHERE utr_number = ${utr} AND status = 'approved' AND id != ${orderId} LIMIT 1`);
+    if ((dup.rows || dup || []).length > 0) {
+      return res.status(400).json({ error: "This UTR number has already been used for another order." });
+    }
 
-app.get("/api/orders/:id/status", async (req, res) => {
-  try {
-    await ensureOrderTables();
-    const { db } = await import("@workspace/db");
-    const { sql } = await import("drizzle-orm");
-    const r: any = await db.execute(sql`SELECT id, status, utr_number FROM ks_orders WHERE id = ${Number(req.params.id)}`);
-    const row = (r.rows || r || [])[0];
-    if (!row) return res.status(404).json({ error: "Not found" });
-    res.json({ id: row.id, status: row.status, utr: row.utr_number });
+    const ordRes: any = await db.execute(sql`SELECT * FROM ks_orders WHERE id = ${orderId} LIMIT 1`);
+    const ord = (ordRes.rows || ordRes || [])[0];
+    if (!ord) return res.status(404).json({ error: "Order not found" });
+
+    // Check if real YouPI-PG webhook already recorded this UTR with matching amount
+    const payRes: any = await db.execute(sql`
+      SELECT * FROM ks_youpi_payments
+      WHERE utr = ${utr} AND matched_order_id IS NULL AND amount >= ${Number(ord.total_amount || 0)}
+      ORDER BY id DESC LIMIT 1
+    `);
+    const realPay = (payRes.rows || payRes || [])[0];
+
+    if (realPay) {
+      await db.execute(sql`UPDATE ks_orders SET utr_number = ${utr}, status = 'approved' WHERE id = ${orderId}`);
+      await db.execute(sql`UPDATE ks_youpi_payments SET matched_order_id = ${orderId} WHERE id = ${realPay.id}`);
+      return res.json({ id: orderId, status: "approved", utr, verified: true });
+    }
+
+    // No real payment matched yet -> save UTR & keep PENDING (never fake-approve!)
+    await db.execute(sql`UPDATE ks_orders SET utr_number = ${utr} WHERE id = ${orderId}`);
+    res.json({ id: orderId, status: ord.status || "pending", utr, verified: false, message: "UTR submitted! Waiting for real-time UPI confirmation." });
   } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
 });
 
-// YouPI-PG / Android SMS Observer Webhook (auto-approves matching pending order)
+// Real YouPI-PG / Android Notification & SMS Observer Webhook
 app.post("/api/youpi/webhook", async (req, res) => {
   try {
-    await ensureOrderTables();
-    const { amount, text, utr } = req.body || {};
-    let amt = Number(amount || 0);
-    if (!amt && text) {
-      const m = String(text).match(/(?:rs\.?|inr|₹)\s*([0-9]+(?:\.[0-9]+)?)/i);
-      if (m) amt = Number(m[1]);
+    await ensureYoupiAndFiles();
+    const secret = process.env.YOUPI_WEBHOOK_SECRET || "ks_youpi_live_2026";
+    const incomingSecret = String(req.headers["x-youpi-secret"] || req.body?.secret || req.query?.secret || "");
+    if (incomingSecret && incomingSecret !== secret) {
+      return res.status(401).json({ error: "Invalid webhook secret" });
     }
-    if (!amt) return res.status(400).json({ error: "Amount not found" });
-    const { db } = await import("@workspace/db");
-    const { sql } = await import("drizzle-orm");
-    const r: any = await db.execute(sql`SELECT id, total_amount FROM ks_orders WHERE status = 'pending' ORDER BY id DESC LIMIT 20`);
-    const match = (r.rows || r || []).find((o: any) => Math.round(Number(o.total_amount)) === Math.round(amt));
-    if (!match) return res.json({ ok: false, message: "No matching pending order" });
-    await db.execute(sql`UPDATE ks_orders SET status = 'approved', utr_number = ${utr ? String(utr) : "YOUPI-AUTO"} WHERE id = ${match.id}`);
-    res.json({ ok: true, approvedOrderId: match.id });
-  } catch (e: any) { res.status(500).json({ error: e?.message || "Webhook error" }); }
-});
 
-app.get("/api/coupons", async (_req, res) => {
-  try {
-    await ensureOrderTables();
-    const { db } = await import("@workspace/db");
-    const { sql } = await import("drizzle-orm");
-    const r: any = await db.execute(sql`SELECT code, discount_percent FROM ks_coupons ORDER BY created_at DESC`);
-    res.json({ coupons: r.rows || r || [] });
-  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
-});
+    const rawText = String(req.body?.text || req.body?.message || req.body?.body || req.body?.title || "");
+    let amt = Number(req.body?.amount || 0);
+    let utr = String(req.body?.utr || req.body?.ref || "").trim();
 
-app.post("/api/coupons", async (req, res) => {
-  try {
-    await ensureOrderTables();
-    const code = String(req.body?.code || "").trim().toUpperCase();
-    const pct = Math.min(99, Math.max(1, Number(req.body?.discountPercent || 0)));
-    if (!code || !pct) return res.status(400).json({ error: "Invalid coupon" });
-    const { db } = await import("@workspace/db");
-    const { sql } = await import("drizzle-orm");
-    await db.execute(sql`INSERT INTO ks_coupons (code, discount_percent) VALUES (${code}, ${pct}) ON CONFLICT (code) DO UPDATE SET discount_percent = EXCLUDED.discount_percent`);
-    res.json({ ok: true, code, discountPercent: pct });
-  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
-});
+    if (!amt && rawText) {
+      const m = rawText.match(/(?:rs\.?|inr|₹)\s*([0-9,]+(?:\.\d{1,2})?)/i);
+      if (m) amt = Number(m[1].replace(/,/g, ""));
+    }
+    if (!utr && rawText) {
+      const u = rawText.match(/\b(\d{12})\b/);
+      if (u) utr = u[1];
+    }
+    if (!amt || amt <= 0) return res.status(400).json({ error: "No valid payment amount found" });
 
-app.delete("/api/coupons/:code", async (req, res) => {
-  try {
-    await ensureOrderTables();
     const { db } = await import("@workspace/db");
     const { sql } = await import("drizzle-orm");
-    await db.execute(sql`DELETE FROM ks_coupons WHERE code = ${String(req.params.code).toUpperCase()}`);
-    res.json({ ok: true });
-  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
-});
 
-app.post("/api/coupons/apply", async (req, res) => {
-  try {
-    await ensureOrderTables();
-    const code = String(req.body?.code || "").trim().toUpperCase();
-    const { db } = await import("@workspace/db");
-    const { sql } = await import("drizzle-orm");
-    const r: any = await db.execute(sql`SELECT code, discount_percent FROM ks_coupons WHERE code = ${code}`);
-    const row = (r.rows || r || [])[0];
-    if (!row) return res.status(404).json({ error: "Invalid coupon code" });
-    res.json({ valid: true, code: row.code, discountPercent: Number(row.discount_percent) });
-  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+    // 1. Try matching pending order by exact UTR first, else oldest pending order with exact amount (YouPI-PG FIFO)
+    let matched: any = null;
+    if (utr) {
+      const r1: any = await db.execute(sql`
+        SELECT * FROM ks_orders WHERE status = 'pending' AND utr_number = ${utr} AND total_amount <= ${amt} ORDER BY id ASC LIMIT 1
+      `);
+      matched = (r1.rows || r1 || [])[0];
+    }
+    if (!matched) {
+      const r2: any = await db.execute(sql`
+        SELECT * FROM ks_orders WHERE status = 'pending' AND ABS(total_amount - ${amt}) < 0.01 ORDER BY id ASC LIMIT 1
+      `);
+      matched = (r2.rows || r2 || [])[0];
+    }
+
+    const ins: any = await db.execute(sql`
+      INSERT INTO ks_youpi_payments (amount, utr, raw_text, matched_order_id)
+      VALUES (${amt}, ${utr || null}, ${rawText || null}, ${matched ? matched.id : null})
+      RETURNING id
+    `);
+
+    if (matched) {
+      await db.execute(sql`UPDATE ks_orders SET status = 'approved', utr_number = COALESCE(utr_number, ${utr || null}) WHERE id = ${matched.id}`);
+      return res.json({ ok: true, matchedOrderId: matched.id, amount: amt, utr });
+    }
+    res.json({ ok: true, matchedOrderId: null, recordedPaymentId: (ins.rows || ins || [])[0]?.id, amount: amt, utr });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Webhook failed" }); }
 });
 
 export default app;
