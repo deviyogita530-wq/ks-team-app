@@ -833,4 +833,10 @@ app.post("/api/youpi/webhook", async (req, res) => {
   } catch (e: any) { res.status(500).json({ error: e?.message || "Webhook failed" }); }
 });
 
+
+app.get("/privacy-policy", (_req, res) => {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.send(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy Policy - KS Team</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 18px;line-height:1.6;color:#111827}h1,h2{color:#111827}p{color:#374151}</style></head><body><h1>Privacy Policy — KS Team</h1><p><strong>Effective Date:</strong> December 2026</p><p>KS Team ("we", "our", "us") operates the KS Team mobile application. This policy explains how we collect, use, and protect your information.</p><h2>1. Information We Collect</h2><p>We collect account information you provide (name, username, email address, profile photo), order records, UPI transaction reference (UTR) numbers for payment verification, and messages you send in Team Chat.</p><h2>2. How We Use Information</h2><p>We use your data solely to provide digital product downloads, verify UPI orders, send account OTPs/notifications, and provide customer support.</p><h2>3. Data Sharing & Security</h2><p>We do not sell your personal information to third parties. Data is stored securely on encrypted servers.</p><h2>4. Account Deletion & Contact</h2><p>To request account or data deletion, email us at <strong>sh4rmaam@gmail.com</strong> or message WhatsApp <strong>+91 6367689041</strong>.</p></body></html>`);
+});
+
 export default app;
