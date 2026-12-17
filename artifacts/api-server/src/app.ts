@@ -578,6 +578,62 @@ app.post("/api/products/:id/file", async (req, res) => {
   } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
 });
 
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true, ts: Date.now() });
+});
+
+app.get("/api/coupons", async (_req, res) => {
+  try {
+    await ensureOrderTables();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const r: any = await db.execute(sql`SELECT code, discount_percent, created_at FROM ks_coupons ORDER BY created_at DESC`);
+    res.json({ coupons: r.rows || r || [] });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
+app.post("/api/coupons", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const rawCode = String(req.body?.code || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+    const pct = Math.round(Number(req.body?.discountPercent ?? req.body?.discount_percent ?? 0));
+    if (!rawCode || pct < 1 || pct > 100) {
+      res.status(400).json({ error: "Enter valid code & discount (1-100%)" });
+      return;
+    }
+    await db.execute(sql`INSERT INTO ks_coupons (code, discount_percent) VALUES (${rawCode}, ${pct}) ON CONFLICT (code) DO UPDATE SET discount_percent = EXCLUDED.discount_percent`);
+    res.json({ ok: true, code: rawCode, discount_percent: pct });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed to create coupon" }); }
+});
+
+app.delete("/api/coupons/:code", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const code = String(req.params.code || "").trim().toUpperCase();
+    await db.execute(sql`DELETE FROM ks_coupons WHERE UPPER(code) = ${code}`);
+    res.json({ ok: true });
+  } catch (e: any) { res.status(500).json({ error: e?.message || "Failed" }); }
+});
+
+app.post("/api/coupons/validate", async (req, res) => {
+  try {
+    await ensureOrderTables();
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const code = String(req.body?.code || "").trim().toUpperCase();
+    if (!code) { res.status(400).json({ valid: false, error: "Empty code" }); return; }
+    const r: any = await db.execute(sql`SELECT code, discount_percent FROM ks_coupons WHERE UPPER(code) = ${code} LIMIT 1`);
+    const row = (r.rows || r || [])[0];
+    if (!row) { res.status(404).json({ valid: false, error: "Invalid coupon code" }); return; }
+    res.json({ valid: true, code: row.code, discountPercent: Number(row.discount_percent) });
+  } catch (e: any) { res.status(500).json({ valid: false, error: e?.message || "Failed" }); }
+});
+
 app.get("/api/orders", async (req, res) => {
   try {
     await ensureOrderTables();
